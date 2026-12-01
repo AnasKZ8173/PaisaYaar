@@ -91,3 +91,124 @@ final myGroupExpenseSharesProvider =
   if (user == null) return const [];
   return ref.read(groupExpenseRepositoryProvider).fetchMyGroupExpenseShares();
 });
+
+class PaginatedGroupExpensesState {
+  const PaginatedGroupExpensesState({
+    this.items = const [],
+    this.hasMore = false,
+    this.isLoading = true,
+    this.isLoadingMore = false,
+    this.error,
+  });
+
+  final List<GroupExpenseModel> items;
+  final bool hasMore;
+  final bool isLoading;
+  final bool isLoadingMore;
+  final Object? error;
+
+  PaginatedGroupExpensesState copyWith({
+    List<GroupExpenseModel>? items,
+    bool? hasMore,
+    bool? isLoading,
+    bool? isLoadingMore,
+    Object? error,
+    bool clearError = false,
+  }) {
+    return PaginatedGroupExpensesState(
+      items: items ?? this.items,
+      hasMore: hasMore ?? this.hasMore,
+      isLoading: isLoading ?? this.isLoading,
+      isLoadingMore: isLoadingMore ?? this.isLoadingMore,
+      error: clearError ? null : (error ?? this.error),
+    );
+  }
+}
+
+class PaginatedGroupExpensesNotifier
+    extends StateNotifier<PaginatedGroupExpensesState> {
+  PaginatedGroupExpensesNotifier(this._repo, this.groupId)
+      : super(const PaginatedGroupExpensesState()) {
+    loadInitial();
+  }
+
+  final GroupExpenseRepository _repo;
+  final String groupId;
+
+  static const int _pageSize = 15;
+  static const int _minScreenItems = 8;
+
+  late DateTime _currentMonthStart;
+  int _olderOffset = 0;
+
+  Future<void> loadInitial() async {
+    state = state.copyWith(isLoading: true, clearError: true);
+    _olderOffset = 0;
+    final now = DateTime.now();
+    _currentMonthStart = DateTime(now.year, now.month, 1);
+    final currentMonthEnd = DateTime(now.year, now.month + 1, 0);
+
+    try {
+      final currentItems = await _repo.fetchExpensesInDateRange(
+        groupId,
+        fromDate: _currentMonthStart,
+        toDate: currentMonthEnd,
+      );
+      var hasMore = await _repo.hasExpensesBefore(groupId, _currentMonthStart);
+      final combined = <GroupExpenseModel>[...currentItems];
+
+      // If current month doesn't fill a screen and older data exists, auto-load first older batch.
+      if (combined.length < _minScreenItems && hasMore) {
+        final olderBatch = await _repo.fetchOlderExpensesPage(
+          groupId,
+          beforeDate: _currentMonthStart,
+          limit: _pageSize,
+          offset: _olderOffset,
+        );
+        combined.addAll(olderBatch);
+        _olderOffset += olderBatch.length;
+        hasMore = olderBatch.length == _pageSize;
+      }
+
+      state = PaginatedGroupExpensesState(
+        items: combined,
+        hasMore: hasMore,
+        isLoading: false,
+      );
+    } catch (e) {
+      state = state.copyWith(isLoading: false, error: e);
+    }
+  }
+
+  Future<void> loadMore() async {
+    if (!state.hasMore || state.isLoadingMore || state.isLoading) return;
+    state = state.copyWith(isLoadingMore: true);
+
+    try {
+      final batch = await _repo.fetchOlderExpensesPage(
+        groupId,
+        beforeDate: _currentMonthStart,
+        limit: _pageSize,
+        offset: _olderOffset,
+      );
+      _olderOffset += batch.length;
+      state = state.copyWith(
+        items: [...state.items, ...batch],
+        hasMore: batch.length == _pageSize,
+        isLoadingMore: false,
+      );
+    } catch (e) {
+      state = state.copyWith(isLoadingMore: false, error: e);
+    }
+  }
+}
+
+final paginatedGroupExpensesProvider = StateNotifierProvider.family<
+    PaginatedGroupExpensesNotifier,
+    PaginatedGroupExpensesState,
+    String>((ref, groupId) {
+  return PaginatedGroupExpensesNotifier(
+    ref.read(groupExpenseRepositoryProvider),
+    groupId,
+  );
+});

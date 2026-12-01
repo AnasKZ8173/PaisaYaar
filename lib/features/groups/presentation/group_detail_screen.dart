@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_icons.dart';
@@ -145,7 +146,7 @@ class _GroupDetailScreenState extends ConsumerState<GroupDetailScreen>
   }
 }
 
-class _ExpensesTab extends ConsumerWidget {
+class _ExpensesTab extends ConsumerStatefulWidget {
   const _ExpensesTab({
     required this.groupId,
     required this.currency,
@@ -163,175 +164,374 @@ class _ExpensesTab extends ConsumerWidget {
   final bool canApprove;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final expensesAsync = ref.watch(groupExpensesProvider(groupId));
+  ConsumerState<_ExpensesTab> createState() => _ExpensesTabState();
+}
 
-    return expensesAsync.when(
-      loading: () => const AppLoadingView(),
-      error: (e, _) => AppErrorState(
-        message: e.toString(),
-        onRetry: () => ref.invalidate(groupExpensesProvider(groupId)),
-      ),
-      data: (expenses) {
-        if (expenses.isEmpty) {
-          return const AppEmptyState(
-            icon: AppIcons.wallet,
-            title: 'No expenses yet',
-            subtitle: 'Add an expense to start splitting with the group.',
+class _ExpensesTabState extends ConsumerState<_ExpensesTab> {
+  final _scrollCtrl = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollCtrl.addListener(_onScroll);
+  }
+
+  void _onScroll() {
+    if (!_scrollCtrl.hasClients) return;
+    if (_scrollCtrl.position.extentAfter < 220) {
+      ref
+          .read(paginatedGroupExpensesProvider(widget.groupId).notifier)
+          .loadMore();
+    }
+  }
+
+  @override
+  void dispose() {
+    _scrollCtrl.removeListener(_onScroll);
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final expState = ref.watch(paginatedGroupExpensesProvider(widget.groupId));
+
+    if (expState.isLoading && expState.items.isEmpty) {
+      return const AppLoadingView();
+    }
+    if (expState.error != null && expState.items.isEmpty) {
+      return AppErrorState(
+        message: expState.error.toString(),
+        onRetry: () => ref
+            .read(paginatedGroupExpensesProvider(widget.groupId).notifier)
+            .loadInitial(),
+      );
+    }
+
+    if (expState.items.isEmpty) {
+      return RefreshIndicator(
+        onRefresh: () => ref
+            .read(paginatedGroupExpensesProvider(widget.groupId).notifier)
+            .loadInitial(),
+        child: ListView(
+          children: const [
+            AppEmptyState(
+              icon: AppIcons.wallet,
+              title: 'No expenses yet',
+              subtitle: 'Add an expense to start splitting with the group.',
+            ),
+          ],
+        ),
+      );
+    }
+
+    // Group loaded expenses by Month & Year (preserving descending order)
+    final Map<String, List<dynamic>> monthGroups = {};
+    final monthFmt = DateFormat('MMMM yyyy');
+    final dayFmt = DateFormat('dd MMM yyyy');
+    for (final exp in expState.items) {
+      final key = monthFmt.format(exp.expenseDate);
+      monthGroups.putIfAbsent(key, () => []).add(exp);
+    }
+    final monthEntries = monthGroups.entries.toList();
+
+    return RefreshIndicator(
+      onRefresh: () async {
+        await ref
+            .read(paginatedGroupExpensesProvider(widget.groupId).notifier)
+            .loadInitial();
+        ref.invalidate(groupExpensesProvider(widget.groupId));
+      },
+      child: ListView.builder(
+        controller: _scrollCtrl,
+        padding: const EdgeInsets.all(AppSpacing.lg),
+        itemCount: monthEntries.length + 1,
+        itemBuilder: (context, sectionIdx) {
+          if (sectionIdx == monthEntries.length) {
+            if (expState.isLoadingMore) {
+              return const Padding(
+                padding: EdgeInsets.symmetric(vertical: AppSpacing.lg),
+                child: Center(
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              );
+            }
+            if (!expState.hasMore) {
+              return Padding(
+                padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+                child: Center(
+                  child: Text(
+                    'All expenses loaded',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+              );
+            }
+            return const SizedBox(height: AppSpacing.xl);
+          }
+
+          final section = monthEntries[sectionIdx];
+          final monthExpenses = section.value;
+          final monthTotalMinor = monthExpenses.fold<int>(
+            0,
+            (sum, e) => sum + (e.totalAmountMinor as int),
           );
-        }
 
-        return RefreshIndicator(
-          onRefresh: () async => ref.invalidate(groupExpensesProvider(groupId)),
-          child: ListView.separated(
-            padding: const EdgeInsets.all(AppSpacing.lg),
-            itemCount: expenses.length,
-            separatorBuilder: (_, _) => const SizedBox(height: AppSpacing.md),
-            itemBuilder: (context, index) {
-              final exp = expenses[index];
-              final payerNames = exp.payers.map((p) {
-                final m = members.where((x) => x.userId == p.userId).firstOrNull;
-                return m?.fullName ?? 'Member';
-              }).join(', ');
-
-              return AppCard(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            exp.title,
-                            style: Theme.of(context).textTheme.titleMedium,
-                          ),
-                        ),
-                        AmountText(
-                          amountMinor: exp.totalAmountMinor,
-                          currencyCode: currency,
-                        ),
-                        if (isAdmin || exp.createdBy == currentUserId)
-                          PopupMenuButton<String>(
-                            iconSize: 18,
-                            onSelected: (action) async {
-                              if (action == 'edit') {
-                                await context.push(
-                                  '/groups/$groupId/add-expense',
-                                  extra: exp,
-                                );
-                              } else if (action == 'delete') {
-                                final ok = await AppConfirmDialog.show(
-                                  context,
-                                  title: 'Delete Expense',
-                                  message:
-                                      'Are you sure you want to delete "${exp.title}"? This cannot be undone if not yet settled.',
-                                  confirmLabel: 'Delete',
-                                  isDestructive: true,
-                                );
-                                if (!ok) return;
-                                try {
-                                  await ref
-                                      .read(groupExpenseRepositoryProvider)
-                                      .deleteExpense(exp.id);
-                                  ref.invalidate(
-                                    groupExpensesProvider(groupId),
-                                  );
-                                  ref.invalidate(
-                                    groupActivityProvider(groupId),
-                                  );
-                                  ref.invalidate(groupDashboardSummaryProvider);
-                                  ref.invalidate(personalAccountsProvider);
-                                  ref.invalidate(myGroupExpenseSharesProvider);
-                                } catch (e) {
-                                  if (context.mounted) {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        content: Text(
-                                          ErrorFormatter.friendly(e),
-                                        ),
-                                      ),
-                                    );
-                                  }
-                                }
-                              }
-                            },
-                            itemBuilder: (_) => [
-                              const PopupMenuItem(
-                                value: 'edit',
-                                child: Text('Edit'),
-                              ),
-                              if (isAdmin)
-                                const PopupMenuItem(
-                                  value: 'delete',
-                                  child: Text(
-                                    'Delete',
-                                    style: TextStyle(
-                                      color: AppColors.negativeRed,
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: AppSpacing.xs),
-                    Text(
-                      '${exp.category} • Paid by $payerNames • ${exp.participants.length} split',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                    if (exp.editedByName != null &&
-                        exp.editedByName!.isNotEmpty) ...[
-                      const SizedBox(height: 2),
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Month & Year Section Header
+              Padding(
+                padding: EdgeInsets.only(
+                  top: sectionIdx == 0 ? 0 : AppSpacing.md,
+                  bottom: AppSpacing.sm,
+                ),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.md,
+                    vertical: AppSpacing.sm,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.accentGreenSoft,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
                       Text(
-                        'Edited by ${exp.editedByName}',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        '${section.key} (${monthExpenses.length})',
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
                               color: AppColors.accentGreenDark,
-                              fontStyle: FontStyle.italic,
+                              fontWeight: FontWeight.w700,
+                            ),
+                      ),
+                      AmountText(
+                        amountMinor: monthTotalMinor,
+                        currencyCode: widget.currency,
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                              color: AppColors.accentGreenDark,
+                              fontWeight: FontWeight.w700,
                             ),
                       ),
                     ],
-                    const SizedBox(height: AppSpacing.sm),
-                    Row(
+                  ),
+                ),
+              ),
+              ...monthExpenses.map((exp) {
+                final payerNames = exp.payers.map((p) {
+                  final m = widget.members
+                      .where((x) => x.userId == p.userId)
+                      .firstOrNull;
+                  return m?.fullName ?? 'Member';
+                }).join(', ');
+
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: AppSpacing.md),
+                  child: AppCard(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        _StatusChip(status: exp.approvalStatus),
-                        const Spacer(),
-                        if (exp.isPending && canApprove) ...[
-                          TextButton(
-                            onPressed: () async {
-                              await ref
-                                  .read(groupExpenseRepositoryProvider)
-                                  .decideExpense(
-                                    expenseId: exp.id,
-                                    decision: 'rejected',
-                                  );
-                              ref.invalidate(groupExpensesProvider(groupId));
-                              ref.invalidate(groupActivityProvider(groupId));
-                            },
-                            child: const Text('Reject'),
-                          ),
-                          FilledButton(
-                            onPressed: () async {
-                              await ref
-                                  .read(groupExpenseRepositoryProvider)
-                                  .decideExpense(
-                                    expenseId: exp.id,
-                                    decision: 'approved',
-                                  );
-                              ref.invalidate(groupExpensesProvider(groupId));
-                              ref.invalidate(groupActivityProvider(groupId));
-                            },
-                            child: const Text('Approve'),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: Wrap(
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                spacing: 8,
+                                runSpacing: 4,
+                                children: [
+                                  Text(
+                                    exp.title,
+                                    style:
+                                        Theme.of(context).textTheme.titleMedium,
+                                  ),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.lightSurfaceMuted,
+                                      borderRadius: BorderRadius.circular(
+                                        AppSpacing.pillRadius,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      dayFmt.format(exp.expenseDate),
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodySmall
+                                          ?.copyWith(fontSize: 11),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: AppSpacing.xs),
+                            AmountText(
+                              amountMinor: exp.totalAmountMinor,
+                              currencyCode: widget.currency,
+                            ),
+                            if (widget.isAdmin ||
+                                exp.createdBy == widget.currentUserId)
+                              PopupMenuButton<String>(
+                                iconSize: 18,
+                                onSelected: (action) async {
+                                  if (action == 'edit') {
+                                    await context.push(
+                                      '/groups/${widget.groupId}/add-expense',
+                                      extra: exp,
+                                    );
+                                  } else if (action == 'delete') {
+                                    final ok = await AppConfirmDialog.show(
+                                      context,
+                                      title: 'Delete Expense',
+                                      message:
+                                          'Are you sure you want to delete "${exp.title}"? This cannot be undone if not yet settled.',
+                                      confirmLabel: 'Delete',
+                                      isDestructive: true,
+                                    );
+                                    if (!ok) return;
+                                    try {
+                                      await ref
+                                          .read(groupExpenseRepositoryProvider)
+                                          .deleteExpense(exp.id);
+                                      await ref
+                                          .read(
+                                            paginatedGroupExpensesProvider(
+                                              widget.groupId,
+                                            ).notifier,
+                                          )
+                                          .loadInitial();
+                                      ref.invalidate(
+                                        groupExpensesProvider(widget.groupId),
+                                      );
+                                      ref.invalidate(
+                                        groupActivityProvider(widget.groupId),
+                                      );
+                                      ref.invalidate(
+                                        groupDashboardSummaryProvider,
+                                      );
+                                      ref.invalidate(personalAccountsProvider);
+                                      ref.invalidate(
+                                        myGroupExpenseSharesProvider,
+                                      );
+                                    } catch (e) {
+                                      if (context.mounted) {
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              ErrorFormatter.friendly(e),
+                                            ),
+                                          ),
+                                        );
+                                      }
+                                    }
+                                  }
+                                },
+                                itemBuilder: (_) => [
+                                  const PopupMenuItem(
+                                    value: 'edit',
+                                    child: Text('Edit'),
+                                  ),
+                                  if (widget.isAdmin)
+                                    const PopupMenuItem(
+                                      value: 'delete',
+                                      child: Text(
+                                        'Delete',
+                                        style: TextStyle(
+                                          color: AppColors.negativeRed,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: AppSpacing.xs),
+                        Text(
+                          '${exp.category} • Paid by $payerNames • ${exp.participants.length} split',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                        if (exp.editedByName != null &&
+                            exp.editedByName!.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            'Edited by ${exp.editedByName}',
+                            style:
+                                Theme.of(context).textTheme.bodySmall?.copyWith(
+                                      color: AppColors.accentGreenDark,
+                                      fontStyle: FontStyle.italic,
+                                    ),
                           ),
                         ],
+                        const SizedBox(height: AppSpacing.sm),
+                        Row(
+                          children: [
+                            _StatusChip(status: exp.approvalStatus),
+                            const Spacer(),
+                            if (exp.isPending && widget.canApprove) ...[
+                              TextButton(
+                                onPressed: () async {
+                                  await ref
+                                      .read(groupExpenseRepositoryProvider)
+                                      .decideExpense(
+                                        expenseId: exp.id,
+                                        decision: 'rejected',
+                                      );
+                                  await ref
+                                      .read(
+                                        paginatedGroupExpensesProvider(
+                                          widget.groupId,
+                                        ).notifier,
+                                      )
+                                      .loadInitial();
+                                  ref.invalidate(
+                                    groupExpensesProvider(widget.groupId),
+                                  );
+                                  ref.invalidate(
+                                    groupActivityProvider(widget.groupId),
+                                  );
+                                },
+                                child: const Text('Reject'),
+                              ),
+                              FilledButton(
+                                onPressed: () async {
+                                  await ref
+                                      .read(groupExpenseRepositoryProvider)
+                                      .decideExpense(
+                                        expenseId: exp.id,
+                                        decision: 'approved',
+                                      );
+                                  await ref
+                                      .read(
+                                        paginatedGroupExpensesProvider(
+                                          widget.groupId,
+                                        ).notifier,
+                                      )
+                                      .loadInitial();
+                                  ref.invalidate(
+                                    groupExpensesProvider(widget.groupId),
+                                  );
+                                  ref.invalidate(
+                                    groupActivityProvider(widget.groupId),
+                                  );
+                                },
+                                child: const Text('Approve'),
+                              ),
+                            ],
+                          ],
+                        ),
                       ],
                     ),
-                  ],
-                ),
-              );
-            },
-          ),
-        );
-      },
+                  ),
+                );
+              }),
+            ],
+          );
+        },
+      ),
     );
   }
 }

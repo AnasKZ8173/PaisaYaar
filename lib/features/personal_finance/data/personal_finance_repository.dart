@@ -177,6 +177,7 @@ class PersonalFinanceRepository {
     String note = '',
     String recipientName = '',
     String incomeKind = 'extra',
+    DateTime? txDate,
   }) async {
     final client = _requireClient;
     await client.rpc('update_personal_transaction', params: {
@@ -191,6 +192,7 @@ class PersonalFinanceRepository {
       'p_note': note.trim(),
       'p_recipient_name': recipientName.trim(),
       'p_income_kind': incomeKind,
+      'p_tx_date': txDate?.toIso8601String().split('T').first,
     });
   }
 

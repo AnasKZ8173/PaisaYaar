@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_icons.dart';
@@ -177,6 +178,7 @@ class _PersonalScreenState extends ConsumerState<PersonalScreen> {
     LoanModel? selectedRepayLoan;
     String? repayProofUrl;
     var uploadingRepayProof = false;
+    DateTime selectedTxDate = editingTx?.txDate ?? DateTime.now();
     final activeBorrowedLoans = ref.read(activeBorrowedLoansProvider);
     var saving = false;
     String? err;
@@ -517,6 +519,24 @@ class _PersonalScreenState extends ConsumerState<PersonalScreen> {
                 ],
 
                 const SizedBox(height: AppSpacing.md),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    final picked = await showDatePicker(
+                      context: ctx,
+                      initialDate: selectedTxDate,
+                      firstDate: DateTime(2020),
+                      lastDate: DateTime.now().add(const Duration(days: 365)),
+                    );
+                    if (picked != null) {
+                      setModalState(() => selectedTxDate = picked);
+                    }
+                  },
+                  icon: const Icon(Icons.calendar_today_outlined, size: 16),
+                  label: Text(
+                    'Date: ${DateFormat('dd MMM yyyy').format(selectedTxDate)}',
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.md),
                 AppTextField(
                   controller: noteCtrl,
                   label: 'Note (optional)',
@@ -595,6 +615,7 @@ class _PersonalScreenState extends ConsumerState<PersonalScreen> {
                           note: noteCtrl.text,
                           recipientName: recipientCtrl.text,
                           incomeKind: incomeKind,
+                          txDate: selectedTxDate,
                         );
                       } else {
                         final txId = await repo.recordTransaction(
@@ -608,6 +629,7 @@ class _PersonalScreenState extends ConsumerState<PersonalScreen> {
                           note: noteCtrl.text,
                           recipientName: recipientCtrl.text,
                           incomeKind: incomeKind,
+                          txDate: selectedTxDate,
                         );
                         if (isLoanGivenCategory && selectedBorrower != null) {
                           await ref

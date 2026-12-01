@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_spacing.dart';
@@ -41,6 +42,7 @@ class _AddGroupExpenseScreenState extends ConsumerState<AddGroupExpenseScreen> {
   String _category = 'Food';
   String _paymentMethod = 'cash';
   String _splitMethod = 'equal'; // equal | exact
+  DateTime _selectedDate = DateTime.now();
   bool _initializedMembers = false;
   bool _saving = false;
   bool _deductFromPersonalAccount = false;
@@ -85,6 +87,7 @@ class _AddGroupExpenseScreenState extends ConsumerState<AddGroupExpenseScreen> {
       _category = editing.category;
       _paymentMethod = editing.paymentMethod;
       _splitMethod = editing.splitMethod == 'exact' ? 'exact' : 'equal';
+      _selectedDate = editing.expenseDate;
       for (final p in editing.payers) {
         _selectedPayers.add(p.userId);
         _payerCtrls[p.userId]?.text =
@@ -178,6 +181,7 @@ class _AddGroupExpenseScreenState extends ConsumerState<AddGroupExpenseScreen> {
               category: _category,
               splitMethod: _splitMethod,
               paymentMethod: _paymentMethod,
+              expenseDate: _selectedDate,
               payers: payerMap.entries
                   .map(
                     (e) => ExpensePayerModel(
@@ -203,7 +207,7 @@ class _AddGroupExpenseScreenState extends ConsumerState<AddGroupExpenseScreen> {
               description: _descCtrl.text,
               totalAmountMinor: total,
               category: _category,
-              expenseDate: DateTime.now(),
+              expenseDate: _selectedDate,
               splitMethod: _splitMethod,
               paymentMethod: _paymentMethod,
               payers: payerMap.entries
@@ -243,6 +247,7 @@ class _AddGroupExpenseScreenState extends ConsumerState<AddGroupExpenseScreen> {
       }
 
       ref.invalidate(groupExpensesProvider(widget.groupId));
+      ref.invalidate(paginatedGroupExpensesProvider(widget.groupId));
       ref.invalidate(groupActivityProvider(widget.groupId));
       ref.invalidate(groupDashboardSummaryProvider);
       ref.invalidate(myGroupExpenseSharesProvider);
@@ -360,6 +365,29 @@ class _AddGroupExpenseScreenState extends ConsumerState<AddGroupExpenseScreen> {
                             ),
                           ),
                         ],
+                      ),
+                      const SizedBox(height: AppSpacing.md),
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          final picked = await showDatePicker(
+                            context: context,
+                            initialDate: _selectedDate,
+                            firstDate: DateTime(2020),
+                            lastDate: DateTime.now().add(
+                              const Duration(days: 365),
+                            ),
+                          );
+                          if (picked != null) {
+                            setState(() => _selectedDate = picked);
+                          }
+                        },
+                        icon: const Icon(
+                          Icons.calendar_today_outlined,
+                          size: 16,
+                        ),
+                        label: Text(
+                          'Date: ${DateFormat('dd MMM yyyy').format(_selectedDate)}',
+                        ),
                       ),
                     ],
                   ),

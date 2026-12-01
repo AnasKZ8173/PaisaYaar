@@ -30,6 +30,71 @@ class GroupExpenseRepository {
         .toList();
   }
 
+  Future<List<GroupExpenseModel>> fetchExpensesInDateRange(
+    String groupId, {
+    required DateTime fromDate,
+    required DateTime toDate,
+  }) async {
+    final client = _requireClient;
+    final fromStr = fromDate.toIso8601String().split('T').first;
+    final toStr = toDate.toIso8601String().split('T').first;
+
+    final rows = await client
+        .from('group_expenses')
+        .select('*, expense_payers(*), expense_participants(*)')
+        .eq('group_id', groupId)
+        .eq('is_deleted', false)
+        .gte('expense_date', fromStr)
+        .lte('expense_date', toStr)
+        .order('expense_date', ascending: false)
+        .order('created_at', ascending: false);
+
+    return (rows as List)
+        .cast<Map<String, dynamic>>()
+        .map(GroupExpenseModel.fromJson)
+        .toList();
+  }
+
+  Future<List<GroupExpenseModel>> fetchOlderExpensesPage(
+    String groupId, {
+    required DateTime beforeDate,
+    int limit = 15,
+    int offset = 0,
+  }) async {
+    final client = _requireClient;
+    final beforeStr = beforeDate.toIso8601String().split('T').first;
+
+    final rows = await client
+        .from('group_expenses')
+        .select('*, expense_payers(*), expense_participants(*)')
+        .eq('group_id', groupId)
+        .eq('is_deleted', false)
+        .lt('expense_date', beforeStr)
+        .order('expense_date', ascending: false)
+        .order('created_at', ascending: false)
+        .range(offset, offset + limit - 1);
+
+    return (rows as List)
+        .cast<Map<String, dynamic>>()
+        .map(GroupExpenseModel.fromJson)
+        .toList();
+  }
+
+  Future<bool> hasExpensesBefore(String groupId, DateTime beforeDate) async {
+    final client = _requireClient;
+    final beforeStr = beforeDate.toIso8601String().split('T').first;
+
+    final rows = await client
+        .from('group_expenses')
+        .select('id')
+        .eq('group_id', groupId)
+        .eq('is_deleted', false)
+        .lt('expense_date', beforeStr)
+        .limit(1);
+
+    return (rows as List).isNotEmpty;
+  }
+
   Future<String> createExpense({
     required String groupId,
     required String title,
@@ -81,6 +146,7 @@ class GroupExpenseRepository {
     required String category,
     required String splitMethod,
     required String paymentMethod,
+    required DateTime expenseDate,
     required List<ExpensePayerModel> payers,
     required List<ExpenseParticipantModel> participants,
   }) async {
@@ -93,6 +159,7 @@ class GroupExpenseRepository {
       'p_category': category,
       'p_split_method': splitMethod,
       'p_payment_method': paymentMethod,
+      'p_expense_date': expenseDate.toIso8601String().split('T').first,
       'p_payers': payers.map((e) => e.toRpcJson()).toList(),
       'p_participants': participants.map((e) => e.toRpcJson()).toList(),
     });
