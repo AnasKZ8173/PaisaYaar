@@ -26,10 +26,28 @@ class PersonalFinanceRepository {
         .eq('is_archived', false)
         .order('created_at', ascending: true);
 
-    return (rows as List)
+    final accounts = (rows as List)
         .cast<Map<String, dynamic>>()
         .map(PersonalAccountModel.fromJson)
         .toList();
+
+    // Ensure every user always has a default Cash account
+    if (!accounts.any((a) => a.accountType == 'cash')) {
+      final inserted = await client
+          .from('personal_accounts')
+          .insert({
+            'user_id': uid,
+            'name': 'Cash',
+            'account_type': 'cash',
+            'currency': 'PKR',
+            'balance_minor': 0,
+          })
+          .select()
+          .single();
+      accounts.insert(0, PersonalAccountModel.fromJson(inserted));
+    }
+
+    return accounts;
   }
 
   Future<void> createAccount({
@@ -177,6 +195,7 @@ class PersonalFinanceRepository {
     String note = '',
     String recipientName = '',
     String incomeKind = 'extra',
+    DateTime? txDate,
   }) async {
     final client = _requireClient;
     await client.rpc('update_personal_transaction', params: {
@@ -191,6 +210,7 @@ class PersonalFinanceRepository {
       'p_note': note.trim(),
       'p_recipient_name': recipientName.trim(),
       'p_income_kind': incomeKind,
+      'p_tx_date': txDate?.toIso8601String().split('T').first,
     });
   }
 

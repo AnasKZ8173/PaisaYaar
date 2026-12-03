@@ -1,14 +1,17 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_icons.dart';
 import '../../../core/constants/app_spacing.dart';
 import '../../../core/l10n/app_localizations.dart';
 import '../../../core/router/route_names.dart';
+import '../../../core/services/proof_upload_service.dart';
 import '../../../core/widgets/amount_text.dart';
 import '../../../core/widgets/app_button.dart';
 import '../../../core/widgets/app_card.dart';
+import '../../../core/widgets/app_confirm_dialog.dart';
 import '../../../core/widgets/app_text_field.dart';
 import '../../../core/widgets/state_views.dart';
 import '../../../core/widgets/top_action_bar.dart';
@@ -140,8 +143,9 @@ class _PersonalScreenState extends ConsumerState<PersonalScreen> {
     required List<ExpenseCategoryModel> categories,
     PersonalTransactionModel? editingTx,
   }) async {
-    final needsAccountByDefault =
-        initialType == 'transfer' || initialType == 'cash_withdrawal';
+    final needsAccountByDefault = initialType == 'income' ||
+        initialType == 'transfer' ||
+        initialType == 'cash_withdrawal';
     if (editingTx == null && needsAccountByDefault && accounts.isEmpty) {
       await _openAddAccountSheet();
       return;
@@ -172,6 +176,9 @@ class _PersonalScreenState extends ConsumerState<PersonalScreen> {
     DateTime? loanDueDate;
     var isLoanRepayment = false;
     LoanModel? selectedRepayLoan;
+    String? repayProofUrl;
+    var uploadingRepayProof = false;
+    DateTime selectedTxDate = editingTx?.txDate ?? DateTime.now();
     final activeBorrowedLoans = ref.read(activeBorrowedLoansProvider);
     var saving = false;
     String? err;
@@ -187,9 +194,8 @@ class _PersonalScreenState extends ConsumerState<PersonalScreen> {
           final isTransfer = txType == 'transfer';
           final isWithdrawal = txType == 'cash_withdrawal';
 
-          final showAccountDropdown = isTransfer ||
-              isWithdrawal ||
-              (isExpense && expenseMethod == 'account');
+          final showAccountDropdown =
+              isIncome || isExpense || isTransfer || isWithdrawal;
 
           final selectedCat = categories
               .where((c) => c.id == categoryId)
@@ -211,7 +217,7 @@ class _PersonalScreenState extends ConsumerState<PersonalScreen> {
               children: [
                 Text(
                   switch (txType) {
-                    'income' => 'Record Income (Separate)',
+                    'income' => 'Record Income',
                     'transfer' => 'Transfer To',
                     'cash_withdrawal' => 'Cash Withdrawal',
                     _ => 'Record Expense',
@@ -271,16 +277,28 @@ class _PersonalScreenState extends ConsumerState<PersonalScreen> {
                     segments: const [
                       ButtonSegment(
                         value: 'cash',
-                        label: Text('Cash (No balance deduct)'),
+                        label: Text('Cash'),
                       ),
                       ButtonSegment(
                         value: 'account',
-                        label: Text('Account (Deducts)'),
+                        label: Text('Online / Bank'),
                       ),
                     ],
                     selected: {expenseMethod},
-                    onSelectionChanged: (sel) =>
-                        setModalState(() => expenseMethod = sel.first),
+                    onSelectionChanged: (sel) => setModalState(() {
+                      expenseMethod = sel.first;
+                      if (expenseMethod == 'cash') {
+                        final cashAcc = accounts
+                            .where((a) => a.accountType == 'cash')
+                            .firstOrNull;
+                        if (cashAcc != null) accountId = cashAcc.id;
+                      } else {
+                        final bankAcc = accounts
+                            .where((a) => a.accountType != 'cash')
+                            .firstOrNull;
+                        if (bankAcc != null) accountId = bankAcc.id;
+                      }
+                    }),
                   ),
                   const SizedBox(height: AppSpacing.md),
                 ],
@@ -328,8 +346,10 @@ class _PersonalScreenState extends ConsumerState<PersonalScreen> {
                   else
                     DropdownButtonFormField<String>(
                       initialValue: accountId,
-                      decoration: const InputDecoration(
-                        labelText: 'From account (deducts available balance)',
+                      decoration: InputDecoration(
+                        labelText: isIncome
+                            ? 'To account (adds to available balance)'
+                            : 'From account (deducts available balance)',
                       ),
                       items: accounts
                           .map(
@@ -370,12 +390,12 @@ class _PersonalScreenState extends ConsumerState<PersonalScreen> {
                   TextField(
                     decoration: InputDecoration(
                       labelText: selectedBorrower == null
-                          ? 'Search borrower by public ID'
+                          ? 'Enter exact borrower public ID'
                           : 'Borrower: ${selectedBorrower!.fullName} (@${selectedBorrower!.publicId})',
                       prefixIcon: const Icon(AppIcons.search, size: 18),
                     ),
                     onChanged: (q) async {
-                      if (q.trim().length < 2) {
+                      if (q.trim().length < 4) {
                         setModalState(() => borrowerMatches = const []);
                         return;
                       }
@@ -425,7 +445,6 @@ class _PersonalScreenState extends ConsumerState<PersonalScreen> {
 
                 if (editingTx == null &&
                     isExpense &&
-                    expenseMethod == 'account' &&
                     !isLoanGivenCategory &&
                     activeBorrowedLoans.isNotEmpty) ...[
                   const SizedBox(height: AppSpacing.sm),
@@ -445,7 +464,7 @@ class _PersonalScreenState extends ConsumerState<PersonalScreen> {
                       }
                     }),
                   ),
-                  if (isLoanRepayment)
+                  if (isLoanRepayment) ...[
                     DropdownButtonFormField<String>(
                       initialValue: selectedRepayLoan?.id,
                       decoration: const InputDecoration(
@@ -475,8 +494,57 @@ class _PersonalScreenState extends ConsumerState<PersonalScreen> {
                         }
                       },
                     ),
+                    const SizedBox(height: AppSpacing.sm),
+                    OutlinedButton.icon(
+                      onPressed: uploadingRepayProof
+                          ? null
+                          : () async {
+                              setModalState(() => uploadingRepayProof = true);
+                              try {
+                                final url = await ref
+                                    .read(proofUploadServiceProvider)
+                                    .pickAndUploadProof();
+                                if (url != null) {
+                                  setModalState(() => repayProofUrl = url);
+                                }
+                              } finally {
+                                if (ctx.mounted) {
+                                  setModalState(
+                                    () => uploadingRepayProof = false,
+                                  );
+                                }
+                              }
+                            },
+                      icon: const Icon(AppIcons.camera, size: 16),
+                      label: Text(
+                        uploadingRepayProof
+                            ? 'Uploading...'
+                            : (repayProofUrl != null
+                                ? 'Payment screenshot attached ✓'
+                                : 'Upload payment screenshot'),
+                      ),
+                    ),
+                  ],
                 ],
 
+                const SizedBox(height: AppSpacing.md),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    final picked = await showDatePicker(
+                      context: ctx,
+                      initialDate: selectedTxDate,
+                      firstDate: DateTime(2020),
+                      lastDate: DateTime.now().add(const Duration(days: 365)),
+                    );
+                    if (picked != null) {
+                      setModalState(() => selectedTxDate = picked);
+                    }
+                  },
+                  icon: const Icon(Icons.calendar_today_outlined, size: 16),
+                  label: Text(
+                    'Date: ${DateFormat('dd MMM yyyy').format(selectedTxDate)}',
+                  ),
+                ),
                 const SizedBox(height: AppSpacing.md),
                 AppTextField(
                   controller: noteCtrl,
@@ -539,8 +607,10 @@ class _PersonalScreenState extends ConsumerState<PersonalScreen> {
                               accountId: accountId,
                               paymentMethod: 'account',
                               note: noteCtrl.text,
+                              proofUrl: repayProofUrl,
                             );
                         ref.invalidate(myLoansProvider);
+                        ref.invalidate(pendingLoanRepaymentsProvider);
                       } else if (editingTx != null) {
                         await repo.updateTransaction(
                           txId: editingTx.id,
@@ -554,6 +624,7 @@ class _PersonalScreenState extends ConsumerState<PersonalScreen> {
                           note: noteCtrl.text,
                           recipientName: recipientCtrl.text,
                           incomeKind: incomeKind,
+                          txDate: selectedTxDate,
                         );
                       } else {
                         final txId = await repo.recordTransaction(
@@ -567,6 +638,7 @@ class _PersonalScreenState extends ConsumerState<PersonalScreen> {
                           note: noteCtrl.text,
                           recipientName: recipientCtrl.text,
                           incomeKind: incomeKind,
+                          txDate: selectedTxDate,
                         );
                         if (isLoanGivenCategory && selectedBorrower != null) {
                           await ref
@@ -867,6 +939,16 @@ class _PersonalScreenState extends ConsumerState<PersonalScreen> {
                                                 editingAccount: acc,
                                               );
                                             } else if (action == 'remove') {
+                                              final ok =
+                                                  await AppConfirmDialog.show(
+                                                context,
+                                                title: 'Remove Account',
+                                                message:
+                                                    'Remove "${acc.name}" from active accounts?',
+                                                confirmLabel: 'Remove',
+                                                isDestructive: true,
+                                              );
+                                              if (!ok) return;
                                               await ref
                                                   .read(
                                                     personalFinanceRepositoryProvider,
@@ -975,6 +1057,16 @@ class _PersonalScreenState extends ConsumerState<PersonalScreen> {
                                             editingBudget: b,
                                           );
                                         } else if (action == 'delete') {
+                                          final ok =
+                                              await AppConfirmDialog.show(
+                                            context,
+                                            title: 'Delete Budget',
+                                            message:
+                                                'Delete monthly budget for "${b.categoryName}"?',
+                                            confirmLabel: 'Delete',
+                                            isDestructive: true,
+                                          );
+                                          if (!ok) return;
                                           await ref
                                               .read(
                                                 personalFinanceRepositoryProvider,
@@ -1024,7 +1116,7 @@ class _PersonalScreenState extends ConsumerState<PersonalScreen> {
                     }),
                   const SizedBox(height: AppSpacing.lg),
 
-                  // Transaction History
+                  // Transaction History (Max 5 + "All" -> Reports)
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
@@ -1032,31 +1124,44 @@ class _PersonalScreenState extends ConsumerState<PersonalScreen> {
                         'Transactions',
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
-                      DropdownButton<String>(
-                        value: _txFilter,
-                        underline: const SizedBox.shrink(),
-                        items: const [
-                          DropdownMenuItem(value: 'all', child: Text('All')),
-                          DropdownMenuItem(
-                            value: 'expense',
-                            child: Text('Expenses'),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          DropdownButton<String>(
+                            value: _txFilter,
+                            underline: const SizedBox.shrink(),
+                            items: const [
+                              DropdownMenuItem(
+                                value: 'all',
+                                child: Text('All'),
+                              ),
+                              DropdownMenuItem(
+                                value: 'expense',
+                                child: Text('Expenses'),
+                              ),
+                              DropdownMenuItem(
+                                value: 'income',
+                                child: Text('Income'),
+                              ),
+                              DropdownMenuItem(
+                                value: 'transfer',
+                                child: Text('Transfers'),
+                              ),
+                              DropdownMenuItem(
+                                value: 'cash_withdrawal',
+                                child: Text('Withdrawals'),
+                              ),
+                            ],
+                            onChanged: (v) {
+                              if (v != null) setState(() => _txFilter = v);
+                            },
                           ),
-                          DropdownMenuItem(
-                            value: 'income',
-                            child: Text('Income'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'transfer',
-                            child: Text('Transfers'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'cash_withdrawal',
-                            child: Text('Withdrawals'),
+                          TextButton.icon(
+                            onPressed: () => context.push(RoutePaths.reports),
+                            icon: const Icon(Icons.bar_chart_rounded, size: 16),
+                            label: const Text('All'),
                           ),
                         ],
-                        onChanged: (v) {
-                          if (v != null) setState(() => _txFilter = v);
-                        },
                       ),
                     ],
                   ),
@@ -1069,6 +1174,7 @@ class _PersonalScreenState extends ConsumerState<PersonalScreen> {
                             (t) =>
                                 _txFilter == 'all' || t.txType == _txFilter,
                           )
+                          .take(5)
                           .toList();
                       if (filtered.isEmpty) {
                         return const AppCard(
@@ -1123,6 +1229,16 @@ class _PersonalScreenState extends ConsumerState<PersonalScreen> {
                                               editingTx: tx,
                                             );
                                           } else if (action == 'delete') {
+                                            final ok =
+                                                await AppConfirmDialog.show(
+                                              context,
+                                              title: 'Delete Transaction',
+                                              message:
+                                                  'Delete "${tx.title}"? Any account balance change will be reverted.',
+                                              confirmLabel: 'Delete',
+                                              isDestructive: true,
+                                            );
+                                            if (!ok) return;
                                             await ref
                                                 .read(
                                                   personalFinanceRepositoryProvider,
@@ -1184,7 +1300,7 @@ class _PersonalScreenState extends ConsumerState<PersonalScreen> {
     if (tx.txType == 'cash_withdrawal') {
       return 'Cash Withdrawal • $date';
     }
-    final method = tx.paymentMethod == 'cash' ? 'Cash (No balance deduct)' : 'Account';
+    final method = tx.paymentMethod == 'cash' ? 'Cash' : 'Account';
     return '${tx.categoryName ?? 'Expense'} • $method • $date';
   }
 }

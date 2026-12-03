@@ -1,12 +1,14 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
+import '../../features/auth/presentation/beta_expired_screen.dart';
 import '../../features/auth/presentation/complete_profile_screen.dart';
 import '../../features/auth/presentation/forgot_password_screen.dart';
 import '../../features/auth/presentation/login_screen.dart';
 import '../../features/auth/presentation/register_screen.dart';
 import '../../features/auth/presentation/splash_screen.dart';
 import '../../features/auth/providers/auth_provider.dart';
+import '../../features/group_expenses/data/group_expense_models.dart';
 import '../../features/group_expenses/presentation/add_group_expense_screen.dart';
 import '../../features/groups/presentation/group_detail_screen.dart';
 import '../../features/groups/presentation/groups_screen.dart';
@@ -16,8 +18,10 @@ import '../../features/notifications/presentation/notifications_screen.dart';
 import '../../features/personal_finance/presentation/personal_screen.dart';
 import '../../features/profile/presentation/profile_screen.dart';
 import '../../features/profile/providers/profile_provider.dart';
+import '../../features/reports/presentation/reports_screen.dart';
 import '../constants/app_icons.dart';
 import '../l10n/app_localizations.dart';
+import '../services/beta_gate_service.dart';
 import '../services/connectivity_provider.dart';
 import '../widgets/floating_nav_bar.dart';
 import 'route_names.dart';
@@ -31,6 +35,7 @@ final _rootNavigatorKey = GlobalKey<NavigatorState>();
 final appRouterProvider = Provider<GoRouter>((ref) {
   final refreshNotifier = _RouterRefreshNotifier();
 
+  ref.listen(betaExpiredProvider, (_, _) => refreshNotifier.refresh());
   ref.listen(internetStatusProvider, (_, _) => refreshNotifier.refresh());
   ref.listen(currentUserProvider, (_, _) => refreshNotifier.refresh());
   ref.listen(currentProfileProvider, (_, _) => refreshNotifier.refresh());
@@ -42,6 +47,14 @@ final appRouterProvider = Provider<GoRouter>((ref) {
     refreshListenable: refreshNotifier,
     redirect: (context, state) {
       final loc = state.matchedLocation;
+      final betaAsync = ref.read(betaExpiredProvider);
+      if (betaAsync.valueOrNull == true) {
+        return loc == RoutePaths.betaExpired ? null : RoutePaths.betaExpired;
+      }
+      if (betaAsync.isLoading) {
+        return loc == RoutePaths.splash ? null : RoutePaths.splash;
+      }
+
       final internetAsync = ref.read(internetStatusProvider);
       if (internetAsync.isLoading || internetAsync.valueOrNull != true) {
         return loc == RoutePaths.splash ? null : RoutePaths.splash;
@@ -82,6 +95,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         builder: (_, _) => const SplashScreen(),
       ),
       GoRoute(
+        path: RoutePaths.betaExpired,
+        builder: (_, _) => const BetaExpiredScreen(),
+      ),
+      GoRoute(
         path: RoutePaths.login,
         builder: (_, _) => const LoginScreen(),
       ),
@@ -106,6 +123,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: RoutePaths.loans,
         parentNavigatorKey: _rootNavigatorKey,
         builder: (_, _) => const LoansScreen(),
+      ),
+      GoRoute(
+        path: RoutePaths.reports,
+        parentNavigatorKey: _rootNavigatorKey,
+        builder: (_, _) => const ReportsScreen(),
       ),
       StatefulShellRoute.indexedStack(
         builder: (context, state, navigationShell) {
@@ -138,6 +160,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                         parentNavigatorKey: _rootNavigatorKey,
                         builder: (_, state) => AddGroupExpenseScreen(
                           groupId: state.pathParameters['groupId']!,
+                          editingExpense: state.extra as GroupExpenseModel?,
                         ),
                       ),
                     ],
