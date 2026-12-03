@@ -45,7 +45,7 @@ class _AddGroupExpenseScreenState extends ConsumerState<AddGroupExpenseScreen> {
   DateTime _selectedDate = DateTime.now();
   bool _initializedMembers = false;
   bool _saving = false;
-  bool _deductFromPersonalAccount = false;
+  bool _deductFromPersonalAccount = true;
   String? _selectedPersonalAccountId;
   String? _error;
 
@@ -356,9 +356,31 @@ class _AddGroupExpenseScreenState extends ConsumerState<AddGroupExpenseScreen> {
                               ],
                               onChanged: (v) {
                                 if (v != null) {
+                                  final accounts = ref
+                                          .read(personalAccountsProvider)
+                                          .valueOrNull ??
+                                      const [];
                                   setState(() {
                                     _paymentMethod = v;
-                                    _deductFromPersonalAccount = v != 'cash';
+                                    _deductFromPersonalAccount =
+                                        accounts.isNotEmpty;
+                                    if (v == 'cash') {
+                                      _selectedPersonalAccountId = accounts
+                                              .where(
+                                                (a) => a.accountType == 'cash',
+                                              )
+                                              .firstOrNull
+                                              ?.id ??
+                                          _selectedPersonalAccountId;
+                                    } else {
+                                      _selectedPersonalAccountId = accounts
+                                              .where(
+                                                (a) => a.accountType != 'cash',
+                                              )
+                                              .firstOrNull
+                                              ?.id ??
+                                          _selectedPersonalAccountId;
+                                    }
                                   });
                                 }
                               },
@@ -524,7 +546,16 @@ class _AddGroupExpenseScreenState extends ConsumerState<AddGroupExpenseScreen> {
                     if (personalAccounts.isEmpty) {
                       return const SizedBox.shrink();
                     }
-                    _selectedPersonalAccountId ??= personalAccounts.first.id;
+                    _selectedPersonalAccountId ??= (_paymentMethod == 'cash'
+                            ? personalAccounts
+                                .where((a) => a.accountType == 'cash')
+                                .firstOrNull
+                                ?.id
+                            : personalAccounts
+                                .where((a) => a.accountType != 'cash')
+                                .firstOrNull
+                                ?.id) ??
+                        personalAccounts.first.id;
                     return AppCard(
                       child: Column(
                         children: [

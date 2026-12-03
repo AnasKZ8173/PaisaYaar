@@ -611,7 +611,20 @@ class _BalancesTab extends ConsumerWidget {
                     if (v != null) {
                       setState(() {
                         method = v;
-                        deductFromAccount = v != 'cash' && accounts.isNotEmpty;
+                        deductFromAccount = accounts.isNotEmpty;
+                        if (v == 'cash') {
+                          selectedAccountId = accounts
+                                  .where((a) => a.accountType == 'cash')
+                                  .firstOrNull
+                                  ?.id ??
+                              selectedAccountId;
+                        } else {
+                          selectedAccountId = accounts
+                                  .where((a) => a.accountType != 'cash')
+                                  .firstOrNull
+                                  ?.id ??
+                              selectedAccountId;
+                        }
                       });
                     }
                   },

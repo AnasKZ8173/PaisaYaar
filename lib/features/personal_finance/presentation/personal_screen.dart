@@ -194,10 +194,8 @@ class _PersonalScreenState extends ConsumerState<PersonalScreen> {
           final isTransfer = txType == 'transfer';
           final isWithdrawal = txType == 'cash_withdrawal';
 
-          final showAccountDropdown = isIncome ||
-              isTransfer ||
-              isWithdrawal ||
-              (isExpense && expenseMethod == 'account');
+          final showAccountDropdown =
+              isIncome || isExpense || isTransfer || isWithdrawal;
 
           final selectedCat = categories
               .where((c) => c.id == categoryId)
@@ -279,16 +277,28 @@ class _PersonalScreenState extends ConsumerState<PersonalScreen> {
                     segments: const [
                       ButtonSegment(
                         value: 'cash',
-                        label: Text('Cash (No balance deduct)'),
+                        label: Text('Cash'),
                       ),
                       ButtonSegment(
                         value: 'account',
-                        label: Text('Account (Deducts)'),
+                        label: Text('Online / Bank'),
                       ),
                     ],
                     selected: {expenseMethod},
-                    onSelectionChanged: (sel) =>
-                        setModalState(() => expenseMethod = sel.first),
+                    onSelectionChanged: (sel) => setModalState(() {
+                      expenseMethod = sel.first;
+                      if (expenseMethod == 'cash') {
+                        final cashAcc = accounts
+                            .where((a) => a.accountType == 'cash')
+                            .firstOrNull;
+                        if (cashAcc != null) accountId = cashAcc.id;
+                      } else {
+                        final bankAcc = accounts
+                            .where((a) => a.accountType != 'cash')
+                            .firstOrNull;
+                        if (bankAcc != null) accountId = bankAcc.id;
+                      }
+                    }),
                   ),
                   const SizedBox(height: AppSpacing.md),
                 ],
@@ -435,7 +445,6 @@ class _PersonalScreenState extends ConsumerState<PersonalScreen> {
 
                 if (editingTx == null &&
                     isExpense &&
-                    expenseMethod == 'account' &&
                     !isLoanGivenCategory &&
                     activeBorrowedLoans.isNotEmpty) ...[
                   const SizedBox(height: AppSpacing.sm),
@@ -1291,7 +1300,7 @@ class _PersonalScreenState extends ConsumerState<PersonalScreen> {
     if (tx.txType == 'cash_withdrawal') {
       return 'Cash Withdrawal • $date';
     }
-    final method = tx.paymentMethod == 'cash' ? 'Cash (No balance deduct)' : 'Account';
+    final method = tx.paymentMethod == 'cash' ? 'Cash' : 'Account';
     return '${tx.categoryName ?? 'Expense'} • $method • $date';
   }
 }
